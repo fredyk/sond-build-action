@@ -81,6 +81,37 @@ work=${SOND_WORK:-${RUNNER_TEMP:+$RUNNER_TEMP/sond}}
 mkdir -p "$work"
 work=$(cd "$work" && pwd)
 
+# An upstream published only as a release tarball, HOST/PATH@sha256:<hex>: the tarball is fetched
+# and checked against the pin, and the upstream becomes the fork's commit whose tree is exactly the
+# tarball's contents (its top directory stripped). The package then records <repo>@<commit> like any
+# other, and the change marks and the patches are taken against that commit.
+if [[ $upstream =~ ^(.+)@sha256:([0-9a-f]{64})$ ]]; then
+	tarball_url=${SOND_TARBALL_BASE:-https://}${BASH_REMATCH[1]}
+	tarball_pin=${BASH_REMATCH[2]}
+	upstream_dir=$work/upstream-tarball
+	rm -rf "$upstream_dir" && mkdir -p "$upstream_dir/tree"
+	curl -fsSL --retry 3 -o "$upstream_dir/tarball" "$tarball_url" >&2
+	got=$(sha256sum <"$upstream_dir/tarball" | cut -d' ' -f1)
+	if [ "$got" != "$tarball_pin" ]; then
+		printf 'build.sh: %s has sha256 %s, which does not match the pinned sha256 %s\n' "$tarball_url" "$got" "$tarball_pin" >&2
+		exit 1
+	fi
+	tar -xf "$upstream_dir/tarball" -C "$upstream_dir/tree" --strip-components=1 --no-same-owner
+	fork_git=$(git -C "$fork" rev-parse --absolute-git-dir)
+	tarball_tree=$(cd "$upstream_dir/tree" &&
+		GIT_INDEX_FILE=$upstream_dir/index git --git-dir="$fork_git" --work-tree=. add -A -f . >&2 &&
+		GIT_INDEX_FILE=$upstream_dir/index git --git-dir="$fork_git" write-tree)
+	upstream_commit=
+	while read -r commit tree; do
+		[ "$tree" = "$tarball_tree" ] && { upstream_commit=$commit; break; }
+	done < <(git -C "$fork" log --format='%H %T' HEAD)
+	if [ -z "$upstream_commit" ]; then
+		printf 'build.sh: no commit of the fork holds the tree of %s (tree %s)\n' "$tarball_url" "$tarball_tree" >&2
+		exit 1
+	fi
+	upstream=github.com/$repository@$upstream_commit
+fi
+
 # The packager and the toolchain recipe come from sond-distro-pkg.
 distro=${SOND_DISTRO_PKG:-}
 if [ -z "$distro" ]; then
