@@ -307,6 +307,29 @@ tag_object=$(git -C "$gpl" rev-parse v1)
 gpl_args[9]="github.com/example/gpl@$tag_object"
 refuse "an upstream that is a tag object" "not a commit" "$gpl"
 
+# An upstream published only as a release tarball: --upstream HOST/PATH@sha256:<hex>. build.sh
+# fetches it, checks the hash, and takes as the upstream the fork's commit whose tree is exactly
+# the tarball's contents; the package records that commit, so its upstream stays <repo>@<commit>.
+tball=$work/tarballs/example.org/gpl
+mkdir -p "$tball/gpl-1.0"
+git -C "$gpl" archive "$upstream_sha" | tar -x -C "$tball/gpl-1.0"
+tar -C "$tball" -czf "$tball/gpl-1.0.tar.gz" gpl-1.0
+tball_sha=$(sha256sum <"$tball/gpl-1.0.tar.gz" | cut -d' ' -f1)
+gpl_args[9]="example.org/gpl/gpl-1.0.tar.gz@sha256:$tball_sha"
+SOND_TARBALL_BASE="file://$work/tarballs/" run_gpl w5tar "$gpl" "$work/out5tar" >"$work/build5tar.log" 2>"$work/build5tar.err"
+rc=$?
+[ "$rc" = 0 ] && ok "a build whose upstream is a release tarball succeeds" || { bad "a build whose upstream is a release tarball succeeds (rc=$rc)"; tail -5 "$work/build5tar.err"; }
+b5tar=$(sed -n 's/^bundle=//p' "$work/build5tar.log")
+grep -qE "^ *upstream *= \"github.com/fredyk/gpl-sond@$upstream_sha\"$" "$b5tar/MANIFEST" 2>/dev/null &&
+	ok "the tarball's upstream is recorded as the fork's commit holding its tree" || bad "the tarball's upstream is recorded as the fork's commit holding its tree"
+gpl_args[9]="example.org/gpl/gpl-1.0.tar.gz@sha256:$(printf '%064d' 0)"
+SOND_TARBALL_BASE="file://$work/tarballs/" refuse "a tarball whose sha256 differs from the pin" "does not match the pinned sha256" "$gpl"
+printf 'not in the fork\n' >"$tball/gpl-1.0/EXTRA"
+tar -C "$tball" -czf "$tball/gpl-1.0.tar.gz" gpl-1.0
+gpl_args[9]="example.org/gpl/gpl-1.0.tar.gz@sha256:$(sha256sum <"$tball/gpl-1.0.tar.gz" | cut -d' ' -f1)"
+SOND_TARBALL_BASE="file://$work/tarballs/" refuse "a tarball whose tree no commit of the fork holds" "no commit of the fork" "$gpl"
+gpl_args[9]="github.com/example/gpl@$upstream_sha"
+
 # A package with no binary at all (headers): its linkage names no musl, so neither the
 # payload nor the corresponding source carries musl.
 hdr=$work/hdr-sond
